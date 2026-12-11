@@ -150,5 +150,5 @@ export function reopenReceipt(file: Buffer) {
   if (!verdict.outcome.confirmed || verdict.outcome.fingerprint !== document.determination) {
     throw new RangeError('复算结论与签发记录不一致');
   }
-  return {...verdict, participant:document.participant, receipt:digest(file).toString('hex')};
+  return {...verdict, sources, participant:document.participant, receipt:digest(file).toString('hex')};
 }

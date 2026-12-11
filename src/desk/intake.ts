@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { openSheet, type Sheet } from '../sheet.js';
+import { openSheet, sheetPhysicalId, type Sheet } from '../sheet.js';
 
 export const LAYERS = ['A', 'B', 'C'] as const;
 export type Layer = typeof LAYERS[number];
@@ -11,6 +11,12 @@ export interface Envelope {
   claimedLayer: Layer;
   claimedEdition: number;
   raw: Buffer;
+  /** 跨批次/编码的来源标记（可选），如首次寄出的批次号。 */
+  batch?: string;
+  /** 显式对照到的旧编码原件摘要（可选）。 */
+  ref?: string;
+  /** 清单显式给出的编码无关实物身份（可选，缺省由内容计算）。 */
+  physical?: string;
 }
 
 interface Arrival {
@@ -22,6 +28,8 @@ interface Arrival {
 
 interface Admitted extends Arrival {
   sheet: Sheet;
+  /** 与编码无关的实物身份：SKT1/SKT2 同一原件得到相同值。 */
+  physical: string;
 }
 
 type Problem = 'damaged' | 'claim-mismatch' | 'same-serial-conflict' | 'edition-conflict';
@@ -65,6 +73,15 @@ function arrivalKey(x: Arrival) {
   return [x.claimedLayer, x.claimedEdition, x.fingerprint].join('/');
 }
 
+/** 可解析的层文件取编码无关实物身份；坏件退化为原始摘要，保持冲突可区分。 */
+function physicalOf(raw: Buffer, fingerprint: string) {
+  try {
+    return sheetPhysicalId(openSheet(raw));
+  } catch {
+    return 'raw:' + fingerprint;
+  }
+}
+
 export function acceptDeliveries(envelopes: readonly Envelope[], edition: number): Intake {
   if (!Number.isInteger(edition) || edition < 1 || edition > 65535) {
     throw new RangeError('展台版号无效');
@@ -73,7 +90,7 @@ export function acceptDeliveries(envelopes: readonly Envelope[], edition: number
       || envelopes.reduce((n, row) => n + row.raw.length, 0) > MAX_SOURCE_BYTES) {
     throw new RangeError('到件超过可核验的范围');
   }
-  const byName = new Map<string, Map<string, {info: Arrival; raw: Buffer}>>();
+  const byName = new Map<string, Map<string, {info: Arrival; raw: Buffer; physical: string}>>();
   let repeats = 0;
   for (const envelope of envelopes) {
     const info = inspectEnvelope(envelope);
@@ -82,7 +99,8 @@ export function acceptDeliveries(envelopes: readonly Envelope[], edition: number
     if (group.has(key)) {
       repeats++;
     } else {
-      group.set(key, {info, raw: envelope.raw});
+      const physical = physicalOf(envelope.raw, info.fingerprint);
+      group.set(key, {info, raw: envelope.raw, physical});
     }
     byName.set(info.serial, group);
   }
@@ -92,11 +110,20 @@ export function acceptDeliveries(envelopes: readonly Envelope[], edition: number
   const issues: IntakeIssue[] = [];
   for (const group of byName.values()) {
     const options = [...group.values()];
-    if (options.length > 1) {
+    const physicals = new Set(options.map(x => x.physical));
+    if (physicals.size > 1) {
       conflict(issues, options.map(x => x.info), 'same-serial-conflict', '同一收件号指向不同的来件');
       continue;
     }
-    const {info, raw} = options[0]!;
+    // 同一实物的两种编码（或重传）只确认一次，优先保留体积更小的紧凑编码。
+    const representative = options.length > 1
+      ? [...options].sort((a, b) => a.raw.length - b.raw.length
+        || a.info.fingerprint.localeCompare(b.info.fingerprint, 'en'))[0]!
+      : options[0]!;
+    if (options.length > 1) {
+      repeats += options.length - 1;
+    }
+    const {info, raw} = representative;
     let sheet: Sheet;
     try {
       sheet = openSheet(raw);
@@ -112,7 +139,7 @@ export function acceptDeliveries(envelopes: readonly Envelope[], edition: number
     } else if (sheet.edition !== edition) {
       oldEditions.push(info);
     } else {
-      (candidates[sheet.layer] ??= []).push({...info, sheet});
+      (candidates[sheet.layer] ??= []).push({...info, sheet, physical: sheetPhysicalId(sheet)});
     }
   }
 
@@ -123,7 +150,7 @@ export function acceptDeliveries(envelopes: readonly Envelope[], edition: number
       continue;
     }
     list.sort(bySerial);
-    if (new Set(list.map(x => x.fingerprint)).size > 1) {
+    if (new Set(list.map(x => x.physical)).size > 1) {
       conflict(issues, list, 'edition-conflict', '同层同版存在两种不同原件');
       continue;
     }

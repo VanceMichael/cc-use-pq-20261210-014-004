@@ -57,7 +57,7 @@ function byNote(first:InspectionNote,second:InspectionNote) {
   return first.checkedIndex-second.checkedIndex || first.id.localeCompare(second.id,'en');
 }
 
-function matchNotes(plan:Assembly, outcome:Outcome, rawNotes:InspectionNote[]) {
+function matchNotes(plan:Assembly, outcome: Pick<Outcome,'accepted'>, rawNotes:InspectionNote[]) {
   if (!Array.isArray(rawNotes) || rawNotes.length>maxNotes) {
     throw new RangeError('复检单数量超过范围');
   }
@@ -90,7 +90,7 @@ function matchNotes(plan:Assembly, outcome:Outcome, rawNotes:InspectionNote[]) {
   return {problems,usable};
 }
 
-function lastTouches(outcome:Outcome) {
+function lastTouches(outcome: Pick<Outcome,'accepted'>) {
   const seen=new Map<string,Tryout>();
   for (const entry of outcome.accepted) {
     seen.set(key(entry.layer,entry.piece),entry);
@@ -113,7 +113,7 @@ function resolveGroup(notes:InspectionNote[], checked:Tryout|undefined) {
   return {state:'cleared' as const,id:current[0]!.id,problems:[]};
 }
 
-export function resolveInspections(intake:Intake, plan:Assembly, outcome:Outcome, notes:InspectionNote[]) {
+export function resolveInspections(intake: {edition:number; selected?: Intake['selected']}, plan: Assembly, outcome: Pick<Outcome,'accepted'|'confirmed'>, notes: InspectionNote[]) {
   if (intake.edition!==plan.edition) {
     throw new RangeError('不能合并不同版的清点与试贴结果');
   }
@@ -135,7 +135,7 @@ export function resolveInspections(intake:Intake, plan:Assembly, outcome:Outcome
     const entries=rows.filter(row=>row.layer===layer);
     return {layer,cleared:entries.filter(x=>x.status==='cleared').length,
       pending:entries.filter(x=>x.status==='unvisited').length,held:entries.filter(x=>x.status==='held').length,
-      selected:intake.selected[layer]?.fingerprint??null};
+      selected:intake.selected?.[layer]?.fingerprint??null};
   });
   const body={edition:plan.edition,canDisplay:outcome.confirmed && rows.every(x=>x.status==='cleared'),
     rows,summary,discardedNotes:problems,heldOutside};
